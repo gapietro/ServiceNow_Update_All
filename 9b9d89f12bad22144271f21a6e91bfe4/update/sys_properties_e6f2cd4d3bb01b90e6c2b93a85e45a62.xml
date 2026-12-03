@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_properties">
+    <sys_properties action="INSERT_OR_UPDATE">
+        <choices/>
+        <description>When true, UpdateAllPlugins runs the full selection (store refresh, skip list, dependency pre-check, fallback, batch limit) and logs "DRY RUN would upgrade &lt;name&gt; [installed → target]" for each plugin, but never calls upgrade(). No plugins are upgraded.
+
+Default: false
+Type: true|false
+
+Use cases:
+- Preview what the next run would do
+- Test a new version of the script safely
+
+Note: Dry-run attempts count toward the batch size like real ones. The result object has dryRun=true and lists the would-be upgrades in wouldUpdate.</description>
+        <ignore_cache>true</ignore_cache>
+        <is_private>false</is_private>
+        <name>x_snc_update_all.plugin.update.dry_run</name>
+        <read_roles/>
+        <suffix/>
+        <sys_class_name>sys_properties</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-24 23:37:05</sys_created_on>
+        <sys_id>e6f2cd4d3bb01b90e6c2b93a85e45a62</sys_id>
+        <sys_mod_count>1</sys_mod_count>
+        <sys_name>x_snc_update_all.plugin.update.dry_run</sys_name>
+        <sys_package display_value="ServiceNow Update All" source="x_snc_update_all">9b9d89f12bad22144271f21a6e91bfe4</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="ServiceNow Update All">9b9d89f12bad22144271f21a6e91bfe4</sys_scope>
+        <sys_update_name>sys_properties_e6f2cd4d3bb01b90e6c2b93a85e45a62</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-12-02 23:10:29</sys_updated_on>
+        <type>true|false</type>
+        <value>false</value>
+        <write_roles/>
+    </sys_properties>
+    <sys_translated_text action="delete_multiple" query="documentkey=e6f2cd4d3bb01b90e6c2b93a85e45a62"/>
+</record_update>

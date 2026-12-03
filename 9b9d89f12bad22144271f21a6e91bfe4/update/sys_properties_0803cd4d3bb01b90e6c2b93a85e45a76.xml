@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_properties">
+    <sys_properties action="INSERT_OR_UPDATE">
+        <choices/>
+        <description>Controls what UpdateAllPlugins does when the dependency pre-check finds that a plugin's latest version has unmet dependencies (a required app is neither installed nor offered at the required version).
+
+Default: true
+Type: true|false
+
+true: upgrade to the highest version above the installed one whose dependencies are all met (logged as FALLBACK). If none qualifies, the plugin is skipped with the reason.
+false: skip the plugin with the reason ("fallback disabled").
+
+Note: Skipped plugins are not counted as failed and do not use up the batch. Candidate versions with an empty dependency list are never chosen by the fallback. If the pre-check cannot decide, the latest version is used (logged as PRE-CHECK INCONCLUSIVE).</description>
+        <ignore_cache>true</ignore_cache>
+        <is_private>false</is_private>
+        <name>x_snc_update_all.plugin.update.fallback.enabled</name>
+        <read_roles/>
+        <suffix/>
+        <sys_class_name>sys_properties</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-24 23:37:11</sys_created_on>
+        <sys_id>0803cd4d3bb01b90e6c2b93a85e45a76</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>x_snc_update_all.plugin.update.fallback.enabled</sys_name>
+        <sys_package display_value="ServiceNow Update All" source="x_snc_update_all">9b9d89f12bad22144271f21a6e91bfe4</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="ServiceNow Update All">9b9d89f12bad22144271f21a6e91bfe4</sys_scope>
+        <sys_update_name>sys_properties_0803cd4d3bb01b90e6c2b93a85e45a76</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-11-24 23:37:11</sys_updated_on>
+        <type>true|false</type>
+        <value>true</value>
+        <write_roles/>
+    </sys_properties>
+    <sys_translated_text action="delete_multiple" query="documentkey=0803cd4d3bb01b90e6c2b93a85e45a76"/>
+</record_update>

@@ -34,14 +34,22 @@ Returns:&#13;
         <sandbox_callable>false</sandbox_callable>
         <script><![CDATA[var UpdateAllPlugins = function() {
     var TAG = 'Plugin update process (x_snc_update_all) ▸ ';
+    var LOG = 'Plugin update (x_snc_update_all) ▸ ';
     var scriptStartTime = new Date();
     gs.info(TAG + 'STARTED at ' + scriptStartTime);
 
-    var updated = [];   // accepted/submitted for upgrade (not confirmed complete)
+    var updated = [];       // accepted/submitted for upgrade (not confirmed complete)
     var skipped = [];
     var failed = [];
-    var remaining = 0;  // eligible plugins not attempted because of the batch limit
+    var wouldUpdate = [];   // dry run only: upgrades that would have been submitted
+    var fallbackList = [];  // {name, latest, chosen}: a lower version was chosen because latest has unmet dependencies
+    var inconclusive = [];  // pre-check could not decide; latest version used (1.0.6 behaviour)
+    var remaining = 0;      // eligible plugins not attempted because of the batch limit
     var errorMessage = '';
+
+    // Read before anything else so the summary can always report them.
+    var dryRun = String(gs.getProperty('x_snc_update_all.plugin.update.dry_run', 'false')).trim().toLowerCase() === 'true';
+    var fallbackEnabled = String(gs.getProperty('x_snc_update_all.plugin.update.fallback.enabled', 'true')).trim().toLowerCase() !== 'false';
 
     // Single exit path: always logs the summary and returns the result object.
     function finish() {
@@ -50,6 +58,9 @@ Returns:&#13;
                 ', Skipped: ' + skipped.length +
                 ', Failed: '  + failed.length +
                 ', Remaining: ' + remaining +
+                ', Dry run: ' + dryRun +
+                ', Would submit: ' + wouldUpdate.length +
+                ', Fallbacks: ' + fallbackList.length +
                 ', Duration: ' + totalDuration + 's');
 
         if (errorMessage) {
@@ -66,11 +77,175 @@ Returns:&#13;
             failed: failed,
             remaining: remaining,
             duration: totalDuration,
-            error: errorMessage
+            error: errorMessage,
+            dryRun: dryRun,
+            wouldUpdate: wouldUpdate,
+            fallback: fallbackList,
+            inconclusive: inconclusive
         };
     }
 
+    // BEGIN PRECHECK HELPERS (pure functions, no Glide calls)
+
+    // Dotted numeric versions only. Returns -1, 0 or 1, or null if either value is not dotted-numeric.
+    function compareVersions(a, b) {
+        var pa = String(a === null || a === undefined ? '' : a).trim().split('.');
+        var pb = String(b === null || b === undefined ? '' : b).trim().split('.');
+        var i;
+        for (i = 0; i < pa.length; i++) { if (!/^\d+$/.test(pa[i])) { return null; } }
+        for (i = 0; i < pb.length; i++) { if (!/^\d+$/.test(pb[i])) { return null; } }
+        var n = Math.max(pa.length, pb.length);
+        for (i = 0; i < n; i++) {
+            var x = i < pa.length ? parseInt(pa[i], 10) : 0;
+            var y = i < pb.length ? parseInt(pb[i], 10) : 0;
+            if (x !== y) { return x < y ? -1 : 1; }
+        }
+        return 0;
+    }
+
+    // Higher of two versions; a non-numeric value is ignored.
+    function maxVersion(a, b) {
+        if (!b || compareVersions(b, b) === null) { return a; }
+        if (!a) { return b; }
+        return compareVersions(b, a) > 0 ? b : a;
+    }
+
+    // Parse "scope:version,scope:version" into [{scope, version}].
+    // Plugin entries ("<id>:sys") are ignored; upgrade() checks those itself.
+    // Returns null if an entry cannot be parsed.
+    function parseDependencies(csv) {
+        var out = [];
+        var parts = String(csv || '').split(',');
+        for (var i = 0; i < parts.length; i++) {
+            var p = parts[i].trim();
+            if (!p) { continue; }
+            var idx = p.lastIndexOf(':');
+            if (idx <= 0 || idx === p.length - 1) { return null; }
+            var depScope = p.substring(0, idx).trim();
+            var depVer = p.substring(idx + 1).trim();
+            if (depVer === 'sys') { continue; }
+            out.push({scope: depScope, version: depVer});
+        }
+        return out;
+    }
+
+    // lookup(scope) returns {installed: highest installed version or null, offered: highest offered version or null}.
+    // A dependency is met when installed or offered >= required.
+    // Returns {status: 'met'|'unmet'|'inconclusive', unmet: [text], reason: text}.
+    function checkDependencies(deps, lookup) {
+        var unmet = [];
+        for (var i = 0; i < deps.length; i++) {
+            var d = deps[i];
+            var info = lookup(d.scope);
+            var ci = info.installed ? compareVersions(info.installed, d.version) : -1;
+            var co = info.offered ? compareVersions(info.offered, d.version) : -1;
+            if ((ci !== null && ci >= 0) || (co !== null && co >= 0)) { continue; }
+            if (ci === null || co === null) {
+                return {status: 'inconclusive', unmet: [],
+                        reason: 'cannot compare ' + d.scope + ' required ' + d.version +
+                                ' (installed ' + (info.installed || 'none') + ', offered ' + (info.offered || 'none') + ')'};
+            }
+            unmet.push(d.scope + '>=' + d.version + ' [installed ' + (info.installed || 'none') + ']');
+        }
+        return unmet.length > 0 ? {status: 'unmet', unmet: unmet, reason: ''} : {status: 'met', unmet: [], reason: ''};
+    }
+
+    function summarizeUnmet(unmet) {
+        return unmet.length + ' unmet dependencies (first 5: ' + unmet.slice(0, 5).join(', ') + ')';
+    }
+
+    // Choose the version to upgrade to.
+    // app: {installed, latest}; candidates: [{version, dependencies}] from sys_app_version for this app.
+    // Returns {action: 'upgrade', version, inconclusive?, fallbackFrom?, latestUnmet?} or {action: 'skip', reason}.
+    function selectVersion(app, candidates, lookup, allowFallback) {
+        var latestRow = null;
+        var i;
+        for (i = 0; i < candidates.length; i++) {
+            if (candidates[i].version === app.latest) { latestRow = candidates[i]; break; }
+        }
+        if (!latestRow) {
+            return {action: 'upgrade', version: app.latest, inconclusive: 'no sys_app_version row for ' + app.latest};
+        }
+        var latestDeps = parseDependencies(latestRow.dependencies);
+        if (latestDeps === null) {
+            return {action: 'upgrade', version: app.latest, inconclusive: 'cannot parse dependencies of ' + app.latest};
+        }
+        var latestCheck = checkDependencies(latestDeps, lookup);
+        if (latestCheck.status === 'inconclusive') {
+            return {action: 'upgrade', version: app.latest, inconclusive: latestCheck.reason};
+        }
+        if (latestCheck.status === 'met') {
+            return {action: 'upgrade', version: app.latest};
+        }
+        if (!allowFallback) {
+            return {action: 'skip', reason: 'unmet dependencies for ' + app.latest + ': ' + summarizeUnmet(latestCheck.unmet) + '; fallback disabled'};
+        }
+
+        // Fallback: versions above installed and below latest, highest first; first one with all dependencies met wins.
+        // A candidate with an empty dependencies list is ignored: it cannot be verified (often incomplete store data).
+        var lower = [];
+        var seen = {};
+        for (i = 0; i < candidates.length; i++) {
+            var v = candidates[i].version;
+            if (seen[v]) { continue; }
+            var aboveInstalled = compareVersions(v, app.installed);
+            var belowLatest = compareVersions(v, app.latest);
+            if (aboveInstalled === null || belowLatest === null) { continue; }
+            if (aboveInstalled > 0 && belowLatest < 0) {
+                seen[v] = true;
+                lower.push(candidates[i]);
+            }
+        }
+        lower.sort(function(a, b) { return compareVersions(b.version, a.version); });
+        for (i = 0; i < lower.length; i++) {
+            var deps = parseDependencies(lower[i].dependencies);
+            if (deps === null || !String(lower[i].dependencies || '').trim()) { continue; }
+            if (checkDependencies(deps, lookup).status === 'met') {
+                return {action: 'upgrade', version: lower[i].version, fallbackFrom: app.latest, latestUnmet: latestCheck.unmet};
+            }
+        }
+        return {action: 'skip', reason: 'unmet dependencies for ' + app.latest + ': ' + summarizeUnmet(latestCheck.unmet) + '; no compatible version'};
+    }
+
+    // END PRECHECK HELPERS
+
+    // Instance reads for the pre-check (GlideRecord reads only).
+    var scopeCache = {};
+    function lookupScope(depScope) {
+        if (scopeCache.hasOwnProperty(depScope)) { return scopeCache[depScope]; }
+        var info = {installed: null, offered: null};
+        var s = new GlideRecord('sys_store_app');
+        s.addQuery('scope', depScope);
+        s.addQuery('active', true);
+        s.query();
+        while (s.next()) { info.installed = maxVersion(info.installed, s.getValue('version')); }
+        var o = new GlideRecord('sys_app_version');
+        o.addQuery('scope', depScope);
+        o.query();
+        while (o.next()) { info.offered = maxVersion(info.offered, o.getValue('version')); }
+        scopeCache[depScope] = info;
+        return info;
+    }
+
+    function loadCandidates(appSysId) {
+        var list = [];
+        var c = new GlideRecord('sys_app_version');
+        c.addQuery('source_app_id', appSysId);
+        c.query();
+        while (c.next()) {
+            list.push({version: c.getValue('version'), dependencies: c.getValue('dependencies')});
+        }
+        return list;
+    }
+
     try {
+        if (dryRun) {
+            gs.info(LOG + 'DRY RUN enabled - upgrade() will not be called');
+        }
+        if (!fallbackEnabled) {
+            gs.info(LOG + 'Fallback disabled - plugins whose latest version has unmet dependencies are skipped');
+        }
+
         // Refresh store data before checking for updates
         try {
             gs.info(TAG + 'Refreshing store data...');
@@ -118,7 +293,7 @@ Returns:&#13;
         gs.info(TAG + 'Found ' + total + ' updatable plugins');
 
         var maxUpdatesPerRun = parseInt(gs.getProperty('x_snc_update_all.plugin.update.batch.size', '10'), 10) || 10;
-        var attemptCount = 0;   // successful submissions AND failed attempts count toward the batch
+        var attemptCount = 0;   // submissions, failed attempts and dry-run attempts count toward the batch
 
         while (gr.next()) {
             var sysId = gr.getUniqueValue();
@@ -130,19 +305,37 @@ Returns:&#13;
             // Skip list
             if (skip.indexOf(source) > -1 || skip.indexOf(sysId) > -1) {
                 skipped.push(name);
-                gs.info('Plugin update (x_snc_update_all) ▸ SKIPPED ' + name + ' (in skip list)');
+                gs.info(LOG + 'SKIPPED ' + name + ' (in skip list)');
                 continue;
             }
 
             // Validate latest_version. Invalid data is skipped and does not use up the batch.
             if (!newVersion || !String(newVersion).trim()) {
                 skipped.push(name + ' (no latest_version)');
-                gs.warn('Plugin update (x_snc_update_all) ▸ SKIPPED ' + name + ' (latest_version is empty)');
+                gs.warn(LOG + 'SKIPPED ' + name + ' (latest_version is empty)');
                 continue;
             }
             if (newVersion === currentVer) {
                 skipped.push(name + ' (latest_version equals installed version)');
-                gs.warn('Plugin update (x_snc_update_all) ▸ SKIPPED ' + name + ' (latest_version equals installed version ' + currentVer + ')');
+                gs.warn(LOG + 'SKIPPED ' + name + ' (latest_version equals installed version ' + currentVer + ')');
+                continue;
+            }
+
+            // Dependency pre-check (read-only). It can only change the target version or skip;
+            // when it cannot decide, the latest version is used as in 1.0.6.
+            var selection;
+            try {
+                selection = selectVersion({installed: currentVer, latest: newVersion},
+                                          loadCandidates(sysId), lookupScope, fallbackEnabled);
+            } catch (ex) {
+                selection = {action: 'upgrade', version: newVersion,
+                             inconclusive: 'pre-check error: ' + (ex.message || String(ex))};
+            }
+
+            // No compatible version: skipped with the reason; does not use up the batch.
+            if (selection.action === 'skip') {
+                skipped.push(name + ' (' + selection.reason + ')');
+                gs.warn(LOG + 'SKIPPED ' + name + ' (' + selection.reason + ')');
                 continue;
             }
 
@@ -152,11 +345,29 @@ Returns:&#13;
                 continue;
             }
 
-            attemptCount++;   // counts whether the attempt succeeds or fails
+            var targetVersion = selection.version;
+            if (selection.inconclusive) {
+                inconclusive.push(name + ' (' + selection.inconclusive + ')');
+                gs.warn(LOG + 'PRE-CHECK INCONCLUSIVE ' + name + ': ' + selection.inconclusive + '; proceeding with ' + targetVersion);
+            }
+            if (selection.fallbackFrom) {
+                fallbackList.push({name: name, latest: selection.fallbackFrom, chosen: targetVersion});
+                gs.warn(LOG + 'FALLBACK ' + name + ': ' + selection.fallbackFrom + ' has ' +
+                        summarizeUnmet(selection.latestUnmet) + '; using ' + targetVersion);
+            }
+
+            attemptCount++;   // counts whether the attempt succeeds, fails or is a dry run
+
+            if (dryRun) {
+                wouldUpdate.push(name + ' [' + currentVer + ' → ' + targetVersion + ']');
+                gs.info(LOG + 'DRY RUN would upgrade ' + name + ' [' + currentVer + ' → ' + targetVersion + ']');
+                continue;
+            }
+
             try {
-                gs.info('Plugin update (x_snc_update_all) ▸ QUEUED ' + name + ' [' + currentVer + ' → ' + newVersion + ']');
+                gs.info(LOG + 'QUEUED ' + name + ' [' + currentVer + ' → ' + targetVersion + ']');
                 var updateStartTime = new Date();
-                var upgradeResult = upgrader.upgrade(sysId, newVersion, false);
+                var upgradeResult = upgrader.upgrade(sysId, targetVersion, false);
                 var updateDuration = (new Date() - updateStartTime) / 1000;
 
                 // upgrade() is not publicly documented. Log what it returns and treat an explicit
@@ -179,14 +390,14 @@ Returns:&#13;
 
                 if (rejected) {
                     failed.push(name + ' (upgrade() rejected: ' + upgradeResultText + ')');
-                    gs.error('Plugin update (x_snc_update_all) ▸ FAILED ' + name + ' – upgrade() returned ' + upgradeResultText);
+                    gs.error(LOG + 'FAILED ' + name + ' – upgrade() returned ' + upgradeResultText);
                 } else {
                     updated.push(name);
-                    gs.info('Plugin update (x_snc_update_all) ▸ SUBMITTED ' + name + ' (took ' + updateDuration + 's, upgrade() returned ' + upgradeResultText + ')');
+                    gs.info(LOG + 'SUBMITTED ' + name + ' (took ' + updateDuration + 's, upgrade() returned ' + upgradeResultText + ')');
                 }
             } catch (ex) {
                 failed.push(name + ' (' + (ex.message || String(ex)) + ')');
-                gs.error('Plugin update (x_snc_update_all) ▸ FAILED ' + name + ' – ' + ex);
+                gs.error(LOG + 'FAILED ' + name + ' – ' + ex);
             }
         }
 
@@ -199,19 +410,18 @@ Returns:&#13;
     }
 
     return finish();
-};
-]]></script>
+};]]></script>
         <sys_class_name>sys_script_include</sys_class_name>
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2025-05-19 14:20:25</sys_created_on>
         <sys_id>c6a14eeafb216a143225f8454eefdc3d</sys_id>
-        <sys_mod_count>14</sys_mod_count>
+        <sys_mod_count>15</sys_mod_count>
         <sys_name>UpdateAllPlugins</sys_name>
         <sys_package display_value="ServiceNow Update All" source="x_snc_update_all">9b9d89f12bad22144271f21a6e91bfe4</sys_package>
         <sys_policy>read</sys_policy>
         <sys_scope display_value="ServiceNow Update All">9b9d89f12bad22144271f21a6e91bfe4</sys_scope>
         <sys_update_name>sys_script_include_c6a14eeafb216a143225f8454eefdc3d</sys_update_name>
         <sys_updated_by>admin</sys_updated_by>
-        <sys_updated_on>2026-11-21 00:58:39</sys_updated_on>
+        <sys_updated_on>2026-11-25 01:48:58</sys_updated_on>
     </sys_script_include>
 </record_update>
