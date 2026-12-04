@@ -28,28 +28,27 @@ It contains one Script Include (`UpdateAllPlugins`), one scheduled job (`UpdateA
 
 ## Installation
 
-There are two supported ways to install the application.
+Install the app from the update set file in this repository: **`ServiceNow_Update_All_1_0_7_UpdateSet.xml`**. This is the only supported installation method. Studio and source control are for maintainers who change the app (see [For maintainers](#for-maintainers)), not for installing it.
 
-### Option 1: Update set
+The update set holds exactly the app's 13 records: the application record, the Script Include, the scheduled job, the four properties and the six cross-scope privileges.
 
-1. Import the update set (`ServiceNow_Update_All_1_0_6_UpdateSet.xml`) into your ServiceNow instance
-2. Preview and commit the update set
-3. The application will be installed with the scope `x_snc_update_all`
+1. Download `ServiceNow_Update_All_1_0_7_UpdateSet.xml` from this repository.
+2. On the instance, set the application scope to **Global**.
+3. Go to **System Update Sets > Retrieved Update Sets** and choose **Import Update Set from XML**. Upload the file.
+4. Open the retrieved update set **ServiceNow Update All** and click **Preview Update Set**. The preview should report no problems and list 13 customer updates, all `INSERT_OR_UPDATE`. If it reports problems, stop and resolve them before committing.
+5. Click **Commit Update Set**. The application is installed with the scope `x_snc_update_all`, version 1.0.7.
+6. **Right away**, do the steps under [After installing](#after-installing). The job is shipped **active** with `dry_run=false`, so its next scheduled run upgrades every app that has an update.
 
-> **Note:** the update set files in this repository are for versions **1.0.5** and **1.0.6** only. There is no 1.0.7 update set. To get 1.0.7 (dependency pre-check, fallback and dry run), install from source control (Option 2), or install 1.0.6 and then upgrade by linking to this repository.
-
-### Option 2: Source control
-
-1. Create a **Basic Auth Credentials** record under Connections & Credentials > Credentials. Use your GitHub user name and a personal access token with the `repo` scope as the password. (A connection alias or HTTP connection is not used here; the Link dialog lists credential records only.)
-2. In Studio, choose **Import From Source Control** and enter the repository URL, the credential and the branch. If the app is already installed, open it in Studio and choose **Source Control > Link to Source Control** instead.
-3. When linking an existing app, note that the link **deletes the app's local update sets and customer update records**, and that it **commits the instance's current state to the chosen branch**. Link to a working branch, not `main`, and answer **No** to retaining update set history as commits.
+Tested as a fresh install on an Australia Patch 8 instance (2026-12-03). Installing 1.0.7 over an existing 1.0.5 or 1.0.6 installation has not been tested yet (see [Known issues and open items](#known-issues-and-open-items)).
 
 ### After installing
 
 1. Check that all six privileges under [Required permissions](#required-permissions) are **Allowed**.
-2. Set `x_snc_update_all.plugin.update.dry_run` to `true` and run the job once with **Execute Now** (see [Manual execution](#manual-execution)). Read the log to see what would be upgraded.
-3. Add anything you do not want upgraded to the skip list, then set `dry_run` back to `false`.
-4. Check the job's schedule and active flag (see [Scheduled execution](#scheduled-execution)). The job is **active** when shipped, so it will start upgrading on its next scheduled run.
+2. Set `x_snc_update_all.plugin.update.dry_run` to `true`. Set `batch.size` to `500` (or leave it) so the dry run covers every app: dry-run attempts count toward the batch, so a dry run with batch size 25 only shows the first 25 apps.
+3. Run the job once with **Execute Now** (see [Manual execution](#manual-execution)). Read the log to see what would be upgraded.
+4. Add anything you do not want upgraded to the skip list.
+5. Set the batch size for the real runs (small for the first real run, for example `1` or `25`, then raise it), and set `dry_run` back to `false`.
+6. Check the job's schedule and active flag (see [Scheduled execution](#scheduled-execution)).
 
 ## Required permissions
 
@@ -190,11 +189,15 @@ A run is slow, because each upgrade call waits until the platform has finished w
 
 | Step | Typical duration (observed) |
 |---|---|
-| Store data refresh | about 2 to 3 minutes |
-| One app upgrade | about 30 seconds to 3 minutes |
-| Dry run (no upgrades) | about 2.5 to 3 minutes in total |
+| Store data refresh | about 20 seconds to 3 minutes (faster when the store data was refreshed shortly before) |
+| One app upgrade | about 30 seconds to 3 minutes; most take about 2 minutes |
+| App already upgraded as a dependency of an earlier app in the same run | under 1 second |
+| Dry run (no upgrades) | about 0.5 to 3 minutes in total |
 | Real run, 3 apps | about 8 minutes |
-| Real run, about 30 apps | about 60 minutes |
+| Real run, 25 apps | about 55 minutes |
+| Real run, 141 apps | about 4 hours 20 minutes |
+
+Apps that another app's upgrade already brought up to date still count as submitted and toward the batch. A large backlog therefore often finishes faster than the number of apps suggests.
 
 ## Result object
 
@@ -277,6 +280,8 @@ Plugin update summary (x_snc_update_all) ▸ Submitted: 0, Skipped: 0, Failed: 0
 
 Other apps and platform jobs write to the system log at the same time. Lines from other sources during a run (for example store or AI apps) are usually not from this app; filter on the source above.
 
+During a real run, expect one Error (level 2) line per upgrade with source `*** Script`: `putResponseInCache: {"message":"String object would exceed maximum permitted size of 33554432",...}`. It comes from the platform's store client while `upgrade()` runs, not from this app, and the upgrades still succeed. See [Known issues and open items](#known-issues-and-open-items).
+
 ## Troubleshooting
 
 1. **Error: Failed to refresh store data**
@@ -296,7 +301,7 @@ Other apps and platform jobs write to the system log at the same time. Lines fro
    * Solution: Nothing to do; it is retried every run and upgraded once a compatible version is offered (often after a family upgrade of the instance). Add it to the skip list to silence the warning.
 
 5. **`PRE-CHECK INCONCLUSIVE <app>: ...`**
-   * Cause: The store data for that app is incomplete or has a non-numeric version
+   * Cause: The store data for that app is incomplete or has a non-numeric version. The most common case is `no sys_app_version row for <version>`, logged when the app was already upgraded as a dependency of an earlier app in the same run. The `SUBMITTED` line that follows then shows a time under one second.
    * Solution: Usually harmless; the run behaves like 1.0.6 for that app. If the upgrade then fails, see item 3.
 
 6. **Access or privilege errors in the log** (for example mentioning `AppUpgrader`, `UpdateChecker`, `sys_store_app`, `sys_app_version` or `sys_progress_worker`)
@@ -305,6 +310,10 @@ Other apps and platform jobs write to the system log at the same time. Lines fro
 
 7. **The job runs twice a week**
    * See the known issue under [Scheduled execution](#scheduled-execution).
+
+8. **Apps still show an update after a full run**
+   * Cause: they are hidden from the UI (`hide_on_ui=true`). These are mostly internal packages that were installed as dependencies of other apps. This app never upgrades them (see [Limitations and constraints](#limitations-and-constraints)).
+   * Solution: Nothing to do in most cases; the platform upgrades them together with the app that needs them. Upgrade one manually only if you know which app requires the newer version.
 
 ### Restarting failed updates
 
@@ -319,12 +328,11 @@ Failed apps are retried automatically on the next run. To retry sooner, run the 
 * **Fallback never downgrades** and only considers versions above the installed one. Fallback candidates with an empty dependency list are ignored, because their store data cannot be verified (about 12% of version records on the development instance had an empty list). A latest version with an empty list is upgraded as usual.
 * **Versions are compared as dotted numbers** (for example `29.6.13`). Anything else makes the pre-check inconclusive for that app.
 * **Everything with an update is upgraded**, including major versions, unless it is in the skip list. Test on a sub-production instance first, and use dry run.
-* **Apps hidden from the UI** (`hide_on_ui=true`) are never upgraded by this app.
+* **Apps hidden from the UI** (`hide_on_ui=true`) are never upgraded by this app. This matches what **All Available Applications** shows. Hidden apps are mostly internal packages installed as dependencies; the platform upgrades them with the app that needs them. Some hidden apps may still show an update after a full run (7 on the test instance, for example Triggers 29.0.2 → 30.0.5 under Workflow Studio). Upgrading them on their own could move them out of step with the apps that use them.
 * **Runs are sequential and long.** One app at a time; a large backlog can take an hour or more. Use the batch size to split it.
 * **Skip list matching** is by `source` or `sys_id` only, not by name.
 * **The scheduled job runs as `admin`.** Upgrades and their records are attributed to that user.
 * **Platform side effect:** background jobs that run as `admin` save new application files into admin's *current application*. If admin's current application is left set to ServiceNow Update All (Studio does this), unrelated platform records can end up in this app. Switch admin back to **Global** after working on the app.
-* **No 1.0.7 update set** is provided; see [Installation](#installation).
 
 ## Best practices
 
@@ -341,11 +349,46 @@ Failed apps are retried automatically on the next run. To retry sooner, run the 
 * The scheduled job is not tracked in customer updates. To commit a change to it, tick **Include changes not tracked via the Customer Update [sys_update_xml] table** in the commit dialog. Saving the job in Studio can set `run_month` and `run_weekinmonth` to `1`; check the job XML after a commit.
 * In the commit dialog, tick only this app's own changes. Platform records that landed in the app (see the side effect above) should not be committed.
 
+### Working on the app from source control
+
+The app folder `9b9d89f12bad22144271f21a6e91bfe4/` is the Studio source-control copy of the app. Use it to change the app, not to install it.
+
+1. Create a **Basic Auth Credentials** record under Connections & Credentials > Credentials. Use your GitHub user name and a personal access token with the `repo` scope as the password. (A connection alias or HTTP connection is not used here; the Link dialog lists credential records only.)
+2. In Studio, choose **Import From Source Control** and enter the repository URL, the credential and the branch. If the app is already installed, open it in Studio and choose **Source Control > Link to Source Control** instead.
+3. When linking an existing app, note that the link **deletes the app's local update sets and customer update records**, and that it **commits the instance's current state to the chosen branch**. Link to a working branch, not `main`, and answer **No** to retaining update set history as commits.
+
+### Releasing a new version
+
+Every release replaces the update set file in the repository root.
+
+1. **Check the app's contents.** The app scope must hold only the app's own 12 files: 1 Script Include, 1 scheduled job, 4 properties and 6 cross-scope privileges. Studio's commit dialog must show nothing pending. Move anything else out of the app before publishing; it would otherwise be shipped in the update set.
+2. **Check admin's current application.** It must be **Global**, not ServiceNow Update All, before and after publishing (see the side effect under [Limitations and constraints](#limitations-and-constraints)).
+3. **Publish.** In Studio, choose **Publish to Update Set** with the new version number. Then switch the application picker back to **Global**.
+4. **Check the published update set.** It must hold 13 records: the 12 files plus the application record.
+5. **Export.** Open the update set and choose **Export to XML**. Save it as `ServiceNow_Update_All_<major>_<minor>_<patch>_UpdateSet.xml` in the repository root and delete the previous version's file.
+6. **Test the install** on a second instance: import, preview (no problems), commit, check the privileges, then do a dry run.
+7. Update this README (current version, installation file name, version history) and open one pull request with the new XML and the README change.
+
+## Known issues and open items
+
+Open items that are not fixed yet. Remove an item when it is resolved.
+
+| # | Item | Status |
+|---|---|---|
+| 1 | **The job runs on Sunday and Tuesday.** On the development instance the weekly job also runs on Tuesday at the same time (see [Scheduled execution](#scheduled-execution)). | Cause unknown. Check `sys_trigger.next_action` after installing. |
+| 2 | **Installing 1.0.7 over an existing 1.0.5 or 1.0.6 installation** has not been tested. Only a fresh install was tested. | Open. Preview carefully when upgrading an existing installation. |
+| 3 | **Platform error per upgrade:** `putResponseInCache: ... exceed maximum permitted size of 33554432` (level 2, source `*** Script`) appears once for every `upgrade()` call. It comes from the platform's store client, not from this app. It may also be why most upgrades take about 2 minutes. | Upgrades still succeed. Cause not investigated. |
+| 4 | **"Remaining" can be too high.** The job counts the remaining apps when it starts. Apps upgraded as dependencies during the run are still counted (for example the log said 156 remaining when only 141 still had an update). | Cosmetic. The next run finds the true number. |
+| 5 | **Apps already upgraded as dependencies are still "submitted".** When an earlier upgrade has already brought an app to its target version, the run still calls `upgrade()` for it (it returns `true` in under a second) and counts it toward the batch. | Harmless. Possible improvement: re-read the installed version before each upgrade. |
+| 6 | **Submitted is not verified.** The run does not re-read the installed version after `upgrade()` (see [Limitations and constraints](#limitations-and-constraints)). | Possible improvement. |
+| 7 | **Hidden apps are not upgraded** (`hide_on_ui=true`), so some may still show an update after a full run. | By design (see [Limitations and constraints](#limitations-and-constraints)). |
+| 8 | **Records can land in the app when admin's current application is left on ServiceNow Update All** (see [Limitations and constraints](#limitations-and-constraints)). This put more than 140 unrelated platform records into the app on the development instance before 1.0.7 was published. | Worked around: switch admin to Global; check the app's contents before every release (see [Releasing a new version](#releasing-a-new-version)). |
+
 ## Version history
 
 | Version | Notes |
 |---|---|
-| 1.0.7 | Dependency pre-check before each upgrade (reads `sys_app_version`; new read privilege); fallback to the highest compatible lower version (`fallback.enabled`, default true), otherwise skip with the reason; dry-run mode (`dry_run`, default false); result adds `dryRun`, `wouldUpdate`, `fallback`, `inconclusive`; summary adds Dry run, Would submit, Fallbacks; dry-run attempts count toward the batch |
+| 1.0.7 | First update set for 1.0.7 published 2026-12-03 (`ServiceNow_Update_All_1_0_7_UpdateSet.xml`, 13 records); the 1.0.5 and 1.0.6 update set files were removed from the repository. Dependency pre-check before each upgrade (reads `sys_app_version`; new read privilege); fallback to the highest compatible lower version (`fallback.enabled`, default true), otherwise skip with the reason; dry-run mode (`dry_run`, default false); result adds `dryRun`, `wouldUpdate`, `fallback`, `inconclusive`; summary adds Dry run, Would submit, Fallbacks; dry-run attempts count toward the batch |
 | 1.0.6 | Renamed `id` to `sysId` in `UpdateAllPlugins` and the source-control copy synced with the update set; added the `sys_progress_worker` privilege to source control. Later on the same version: error handling (result adds `success`, `failed`, `remaining`, `error`; rejected upgrades reported as failed; log wording SUBMITTED instead of COMPLETE; errors logged at level 2) |
 | 1.0.5 | Previous release |
 | 1.0.4 | Refresh the store data before checking for updates |
